@@ -4,6 +4,8 @@ import { BASE_SECONDS, localDay } from '../timeframes.js';
 
 const HOST = 'https://query1.finance.yahoo.com';
 const getJson = createClient({ name: 'Yahoo', concurrency: 3, headers: { 'User-Agent': 'Mozilla/5.0' } });
+// Separate queue, so the list never holds back the open chart.
+const getFast = createClient({ name: 'Yahoo', concurrency: 12, headers: { 'User-Agent': 'Mozilla/5.0' } });
 
 // How far back Yahoo goes on each timeframe.
 const MAX_DAYS = { '1m': 7, '5m': 59, '15m': 59, '30m': 59, '1h': 729 };
@@ -96,6 +98,61 @@ export async function history(inst, tf, since) {
   return normalize(r, tf, inst);
 }
 
+// Yahoo repeats a batch answer for about 45 seconds, but a single symbol only for about 10.
+// So the batch is the base, and symbols trading right now get their own request on top.
+const TRADING = 30 * 60;       // seconds since the last trade (B3 arrives 15 minutes late)
+const FAST_PAUSE = 5 * 60_000; // after a rate limit, only the batch for a while
+let fastAfter = 0;
+
+export const isTrading = (q, now = Date.now() / 1000) => q?.last != null && q.ext == null && q.time != null && now - q.time < TRADING;
+
+// Newer price from the single-symbol answer; the previous close stays the one from the batch.
+export function applyFast(q, meta) {
+  const last = meta?.regularMarketPrice, time = meta?.regularMarketTime;
+  if (!(last > 0)) return q;
+  if (!(time >= q.time)) return { ...q, live: true }; // the batch happens to be newer
+  const prev = q.chg == null ? null : q.last - q.chg;
+  return { ...q, last, time, live: true, chg: prev ? last - prev : null, pct: prev ? (last / prev - 1) * 100 : null };
+}
+
+// Some requests hang at random. The list waits a moment for all of them; a late answer is kept for the next round.
+const FAST_WAIT = 1500;
+const atMost = (ms, work) => {
+  let timer;
+  return Promise.race([work, new Promise(r => { timer = setTimeout(r, ms); })]).finally(() => clearTimeout(timer));
+};
+const metas = new Map();    // symbol -> latest single-symbol answer
+const asking = new Set();
+
+async function ask(symbol) {
+  if (asking.has(symbol) || Date.now() < fastAfter) return;
+  asking.add(symbol);
+  try {
+    const j = await getFast(chartUrl(symbol, { range: '1d', interval: '1d' }), { timeout: 2500, retries: 0 });
+    const meta = j.chart?.result?.[0]?.meta;
+    if (meta) metas.set(symbol, meta);
+  } catch (e) { if (e.status === 429) fastAfter = Date.now() + FAST_PAUSE; } // the batch price stays
+  finally { asking.delete(symbol); }
+}
+
+async function freshen(out, instruments) {
+  const open = instruments.filter(i => isTrading(out[i.id]));
+  await atMost(FAST_WAIT, Promise.all(open.map(i => ask(i.symbol))));
+  for (const i of open) out[i.id] = applyFast(out[i.id], metas.get(i.symbol));
+}
+
+// The batch changes slowly, so when it hangs the previous one (under 2 minutes old) is used instead.
+const BATCH_WAIT = 1000, BATCH_KEEP = 2 * 60_000;
+const batches = new Map(); // symbols -> { at, data }
+
+async function batch(symbols) {
+  const old = batches.get(symbols);
+  const work = getJson(`${HOST}/v8/finance/spark?symbols=${symbols}&range=1d&interval=1d`, { timeout: 4000 })
+    .then(data => { if (batches.size > 50) batches.clear(); batches.set(symbols, { at: Date.now(), data }); return data; });
+  if (!old || Date.now() - old.at > BATCH_KEEP) return work;
+  return (await atMost(BATCH_WAIT, work.catch(() => null))) ?? old.data;
+}
+
 // Batch quotes (Yahoo accepts up to 20 per request).
 export async function quotes(instruments) {
   const out = {};
@@ -104,10 +161,11 @@ export async function quotes(instruments) {
   await Promise.all(chunks.map(async list => {
     try {
       const symbols = list.map(i => encodeURIComponent(i.symbol)).join(',');
-      const j = await getJson(`${HOST}/v8/finance/spark?symbols=${symbols}&range=1d&interval=1d`);
+      const j = await batch(symbols);
       for (const inst of list) out[inst.id] = parseQuote(j[inst.symbol], inst);
     } catch (e) { for (const inst of list) out[inst.id] = { error: e.message }; }
   }));
+  await freshen(out, instruments);
   return out;
 }
 

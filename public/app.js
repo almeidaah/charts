@@ -197,7 +197,7 @@ async function poll() {
   const seq = loadSeq;
   try {
     const { candles } = await api(`candles?${new URLSearchParams({ id: current.id, tf: state.tf, since: last.t })}`);
-    if (seq === loadSeq) chart.updateTail(parse(candles));
+    if (seq === loadSeq) { chart.updateTail(parse(candles)); chartPrice(); }
   } catch { /* retries on the next cycle */ }
 }
 
@@ -514,13 +514,19 @@ function updateRow(id) {
   change.textContent = pct(q.pct); change.className = tone(q.pct);
 }
 
+// The open bar follows the price in the list, so both always show the same number.
+function chartPrice() {
+  const q = quotes[current?.id];
+  if (q?.live) chart.livePrice(q.last);
+}
+
 async function refreshQuotes() {
   if (document.hidden || !list.length) return;
   followLive();
   try {
     const fresh = await api(`quotes?${new URLSearchParams({ focus: current?.id ?? '' })}`);
     for (const [id, q] of Object.entries(fresh)) if (live.fresh(id) && quotes[id]?.last != null) fresh[id] = applyTick(q, quotes[id].last); // the stream is newer
-    quotes = fresh; ticks.update(quotes); if (!editing) renderList(); renderDetails(); renderHeader();
+    quotes = fresh; chartPrice(); ticks.update(quotes); if (!editing) renderList(); renderDetails(); renderHeader();
   } catch { /* next cycle */ }
 }
 

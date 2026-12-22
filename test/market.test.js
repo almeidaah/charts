@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { aggregate, weekStart, monthStart, localDay } from '../server/timeframes.js';
-import { normalize, parseQuote } from '../server/providers/yahoo.js';
+import { normalize, parseQuote, applyFast, isTrading, quotes as yahooQuotes } from '../server/providers/yahoo.js';
 import { splitRatio, createMarket } from '../server/market.js';
 import { openDb } from '../server/db.js';
 
@@ -119,4 +119,66 @@ test('yahoo: quotes split out extended hours and use the previous close', () => 
   assert.equal(c.last, 1.08);
   assert.equal(c.ext, null);
   assert.ok(parseQuote(undefined, stock).error);
+});
+
+test('yahoo: a newer single quote replaces the batch price, an older one does not', () => {
+  const q = { last: 110, chg: 10, pct: 10, ext: null, time: 1000 };
+  const n = applyFast(q, { regularMarketPrice: 120, regularMarketTime: 1010 });
+  assert.deepEqual([n.last, n.chg, Math.round(n.pct), n.time, n.live], [120, 20, 20, 1010, true]);
+  assert.deepEqual(applyFast(q, { regularMarketPrice: 120, regularMarketTime: 990 }), { ...q, live: true });
+  assert.equal(applyFast(q, undefined), q);
+  assert.equal(isTrading(q, 1000 + 16 * 60), true); // B3 arrives 15 minutes late
+  assert.equal(isTrading(q, 1000 + 3600), false);
+  assert.equal(isTrading({ ...q, ext: 1 }, 1000), false);
+  assert.equal(isTrading({ error: 'x' }, 1000), false);
+});
+
+test('yahoo: only trading symbols are asked one by one, and a rate limit pauses them', async () => {
+  const orig = globalThis.fetch, now = Math.floor(Date.now() / 1000), single = [];
+  let limited = false;
+  const batch = time => ({ close: [100], fulldayPrice: 100, chartPreviousClose: 80, timestamp: [time] });
+  globalThis.fetch = async url => {
+    if (url.includes('/spark')) return Response.json({ OPEN: batch(now - 40), SHUT: batch(now - 86400) });
+    single.push(url);
+    return limited ? new Response('', { status: 429 }) : Response.json({ chart: { result: [{ meta: { regularMarketPrice: 104, regularMarketTime: now } }] } });
+  };
+  try {
+    const list = ['OPEN', 'SHUT'].map(s => ({ id: s, symbol: s, type: 'EQUITY' }));
+    const a = await yahooQuotes(list);
+    assert.deepEqual([a.OPEN.last, a.OPEN.chg, a.SHUT.last, single.length], [104, 24, 100, 1]);
+    limited = true;
+    assert.equal((await yahooQuotes(list)).OPEN.last, 104); // the last good answer is newer than the batch
+    await yahooQuotes(list);
+    assert.equal(single.length, 2); // paused after the limit
+  } finally { globalThis.fetch = orig; }
+});
+
+test('yahoo: a request that hangs does not hold the list back', async () => {
+  const orig = globalThis.fetch, now = Math.floor(Date.now() / 1000);
+  globalThis.fetch = (url, { signal }) => url.includes('/spark')
+    ? Promise.resolve(Response.json({ HANG: { close: [100], fulldayPrice: 100, chartPreviousClose: 80, timestamp: [now] } }))
+    : new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason)));
+  const realNow = Date.now;
+  Date.now = () => realNow() + 6 * 60_000; // past the pause left by the test above
+  try {
+    const t = performance.now(), q = await yahooQuotes([{ id: 'HANG', symbol: 'HANG', type: 'EQUITY' }]);
+    assert.equal(q.HANG.last, 100);
+    assert.ok(performance.now() - t < 2200);
+  } finally { globalThis.fetch = orig; Date.now = realNow; }
+});
+
+test('yahoo: when the batch hangs, the previous one is used', async () => {
+  const orig = globalThis.fetch;
+  let hang = false;
+  globalThis.fetch = (url, { signal }) => hang
+    ? new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason)))
+    : Promise.resolve(Response.json({ OLD: { close: [100], fulldayPrice: 100, chartPreviousClose: 80, timestamp: [1000] } }));
+  try {
+    const list = [{ id: 'OLD', symbol: 'OLD', type: 'EQUITY' }];
+    await yahooQuotes(list);
+    hang = true;
+    const t = performance.now(), q = await yahooQuotes(list);
+    assert.equal(q.OLD.last, 100);
+    assert.ok(performance.now() - t < 1700);
+  } finally { hang = false; globalThis.fetch = orig; }
 });
