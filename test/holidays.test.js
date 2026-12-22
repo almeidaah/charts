@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { holidayFor, easter } from '../public/holidays.js';
+import { holidayFor, usClosed, easter } from '../public/holidays.js';
 
 const us = { source: 'yahoo', symbol: 'AAPL', type: 'EQUITY', tz: 'America/New_York' };
 const br = { source: 'yahoo', symbol: 'PETR4.SA', type: 'EQUITY', tz: 'America/Sao_Paulo' };
@@ -54,4 +54,20 @@ test('holidays: only exchange-traded assets get the mark', () => {
   assert.equal(holidayFor({ source: 'binance', symbol: 'BTCUSDT', type: 'CRYPTOCURRENCY', tz: 'UTC' }, day), null);
   assert.equal(holidayFor({ source: 'yahoo', symbol: 'SAP.DE', type: 'EQUITY', tz: 'Europe/Berlin' }, day), null);
   assert.equal(holidayFor({ ...us, tz: undefined }, day), null);
+});
+
+test('holidays: US market closed outside the regular session', () => {
+  const closed = (time, inst = us) => usClosed(inst, new Date(time));
+  for (const [time, want] of [
+    ['2026-12-22T14:29:00Z', true], ['2026-12-22T14:30:00Z', false], ['2026-12-22T20:59:00Z', false], ['2026-12-22T21:00:00Z', true],
+    ['2026-07-01T13:29:00Z', true], ['2026-07-01T13:30:00Z', false], ['2026-07-01T20:00:00Z', true], // summer time
+    ['2026-12-19T16:00:00Z', true], ['2026-12-20T16:00:00Z', true], // weekend
+    ['2026-12-25T16:00:00Z', true], ['2026-07-03T15:00:00Z', true], // holidays
+    ['2026-12-24T17:59:00Z', false], ['2026-12-24T18:00:00Z', true], ['2026-11-27T17:59:00Z', false], ['2026-11-27T18:00:00Z', true], ['2025-07-03T17:00:00Z', true], // short days
+    ['2026-12-23T04:30:00Z', true], // 23:30 in New York
+  ]) assert.equal(closed(time), want, time);
+  const night = '2026-12-23T04:30:00Z';
+  assert.equal(closed(night, { ...us, symbol: '^VIX', type: 'INDEX', tz: 'America/Chicago' }), true);
+  assert.equal(closed('2026-12-22T20:30:00Z', { ...us, symbol: '^VIX', type: 'INDEX', tz: 'America/Chicago' }), false);
+  for (const inst of [br, { ...us, symbol: 'GC=F', type: 'FUTURE' }, { source: 'binance', symbol: 'BTCUSDT', type: 'CRYPTOCURRENCY', tz: 'UTC' }]) assert.equal(closed(night, inst), false);
 });

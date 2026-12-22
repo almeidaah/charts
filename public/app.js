@@ -5,8 +5,7 @@ import { mountIndicators } from './legend.js';
 import { withDefaults } from './indicators.js';
 import { createTicks, firstChange } from './ticks.js';
 import { logo } from './logos.js';
-import { assetName } from './names.js';
-import { holidayFor } from './holidays.js';
+import { holidayFor, usClosed } from './holidays.js';
 import { createGuestLocal } from './guest.js';
 import { createLive, applyTick } from './live.js';
 import { AUTO_GROUPS, arrange, autoGroup, groupOf, cleanName } from './groups.js';
@@ -335,10 +334,11 @@ function listRow(inst) {
     const q = quotes[inst.id] ?? {}, d = decimalsFor(inst, q.last);
     const row = el('div', 'rows row' + (inst.id === state.id ? ' active' : ''));
     row.draggable = true; row.dataset.id = inst.id;
-    const hol = holidayFor(inst);
-    row.title = q.error ?? `${inst.name} (${inst.exchange})` + (hol ? `\n* ${hol.market} closed today: ${hol.name}` : '');
+    const hol = holidayFor(inst), closed = usClosed(inst);
+    row.title = q.error ?? `${inst.name} (${inst.exchange})` + (hol ? `\n* ${hol.market} closed today: ${hol.name}` : closed ? '\nUS market closed' : '');
     const sym = el('span', 'sym', inst.label);
     if (hol) { const star = el('span', 'hol', '*'); star.setAttribute('aria-label', `holiday, ${hol.market} closed today`); sym.append(star); }
+    if (closed) { const dot = el('span', 'closed'); dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', 'US market closed'); sym.append(dot); }
     const flag = el('button', 'flag');
     flag.dataset.c = inst.flag; flag.title = 'Change flag color'; flag.setAttribute('aria-label', `Flag for ${inst.label}`);
     flag.onclick = e => { e.stopPropagation(); cycleFlag(inst); };
@@ -348,7 +348,7 @@ function listRow(inst) {
     row.append(flag, logo(inst), sym,
       priceCell(inst, q, d),
       el('span', tone(q.chg), q.chg == null ? '' : num(q.chg, d)),
-      el('span', tone(q.pct), pct(q.pct)), el('span', tone(q.ext), pct(q.ext)), el('span', 'name', assetName(inst)), del);
+      el('span', tone(q.pct), pct(q.pct)), el('span', tone(q.ext), pct(q.ext)), del);
     row.onclick = () => { if (!editing) open(inst.id); };
     row.oncontextmenu = e => { e.preventDefault(); flagMenu(inst, e.clientX, e.clientY); };
     if (editing) editRow(row, inst, del);

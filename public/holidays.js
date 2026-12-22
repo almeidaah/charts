@@ -97,3 +97,21 @@ export function holidayFor(inst, now = new Date()) {
   const name = calendarFor(market, Number(day.slice(0, 4))).get(day);
   return name ? { market: market.name, name } : null;
 }
+
+// Regular US session: 9:30 to 16:00 in New York, or 13:00 on the short days before or after a holiday.
+const nyClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+function shortDay(day) {
+  const y = Number(day.slice(0, 4));
+  return day === key(y, 7, 3) || day === key(y, 12, 24) || day === keyOf(shift(nthWeekday(y, 11, 4, 4), 1));
+}
+
+// True when a US asset is outside the regular session (night, pre-market, after hours, weekend or holiday).
+export function usClosed(inst, now = new Date()) {
+  const market = MARKETS[inst?.tz];
+  if (market?.calendar !== usHolidays || inst.source !== 'yahoo' || !TYPES.includes(inst.type)) return false;
+  const day = dayIn('America/New_York', now), wd = new Date(`${day}T00:00:00Z`).getUTCDay();
+  if (wd === 0 || wd === 6 || calendarFor(market, Number(day.slice(0, 4))).has(day)) return true;
+  const part = Object.fromEntries(nyClock.formatToParts(now).map(p => [p.type, Number(p.value)]));
+  const minute = part.hour * 60 + part.minute;
+  return minute < 570 || minute >= (shortDay(day) ? 780 : 960);
+}
