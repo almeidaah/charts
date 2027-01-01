@@ -22,7 +22,7 @@ Local-first charting for stocks, ETFs, indices, forex, futures and crypto on Win
 - **Indicators:** four configurable moving averages (EMA 8, SMA 20, 50 and 200 by default), RSI 14 with its average, and volume.
 - **Drawings** saved per symbol: trend line, horizontal and vertical lines, horizontal ray, parallel channel, Fibonacci retracement, XABCD, long and short positions with risk/reward, price range, rectangle, text and emoji. Undo and redo included.
 - **Works offline** with everything already downloaded.
-- **On the iPhone and the web**, if you publish your own private site. See the [web guide](docs/web.md).
+- **On the iPhone and the web**, if you publish your own private site. You can also let other people use it, each with a code and a list of their own. See the [web guide](docs/web.md).
 
 ## Install
 

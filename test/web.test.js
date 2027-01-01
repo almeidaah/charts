@@ -79,7 +79,7 @@ test('web: sessions expire and end when the password changes', async () => {
   const store = { meta: async () => null, setMeta: async () => {}, deleteMeta: async () => {} };
   const make = password => createAuth({ password, secret: 't', store, now: () => now });
   const cookie = (await make(PASSWORD).login(PASSWORD, 'ip')).cookie.split(';')[0];
-  assert.equal(make(PASSWORD).check(cookie), 'owner');
+  assert.deepEqual(make(PASSWORD).check(cookie), { role: 'owner' });
   assert.equal(make('another password 1').check(cookie), null);
   now += 181 * day * 1000;
   assert.equal(make(PASSWORD).check(cookie), null);

@@ -4,8 +4,9 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { createHandler } from '../api/index.js';
 import { createAuth } from '../server/auth.js';
-import { SAMPLE, createLimiter } from '../server/guest.js';
+import { SAMPLE, createLimiter, guestList } from '../server/guest.js';
 import { createGuestLocal } from '../public/guest.js';
+import { validBackup } from '../server/routes.js';
 import { iconSources } from '../server/icons.js';
 import { fakeTurso } from '../scripts/fake-turso.js';
 
@@ -44,9 +45,11 @@ test('guest: sees the sample list and never the owner', async () => {
     const r = await guest.call('GET', 'watchlist');
     assert.deepEqual(ids(r), SAMPLE.map(i => i.id));
     assert.ok(r.data.every(i => i.flag === '' && i.grp === ''));
-    for (const p of ['icon?id=yahoo:SECRET', 'candles?id=yahoo:SECRET&tf=1d']) assert.equal((await guest.call('GET', p)).status, 404);
-    assert.equal((await guest.call('GET', 'candles?id=yahoo:AAPL&tf=1d')).status, 200);
-    assert.equal((await guest.call('GET', 'quotes?focus=yahoo:SECRET')).data['yahoo:SECRET'], undefined);
+    assert.equal((await guest.call('GET', 'candles?id=evil:1&tf=1d')).status, 404);
+    for (const id of ['yahoo:AAPL', 'yahoo:OTHER']) assert.equal((await guest.call('GET', `candles?id=${id}&tf=1d`)).status, 200); // any public symbol
+    assert.equal((await guest.call('GET', 'instrument?id=yahoo:OTHER')).data.label, 'OTHER');
+    assert.equal((await guest.call('GET', 'instrument?id=evil:1')).status, 400);
+    assert.deepEqual((await guest.call('GET', 'quotes?focus=yahoo:SECRET')).data, {}); // only what the guest asked for
     assert.deepEqual([(await guest.call('GET', 'status')).data.role, (await owner.call('GET', 'status')).data.role], ['guest', 'owner']);
     assert.equal((await owner.call('GET', 'status')).data.guest, 'on');
     assert.equal((await guest.call('GET', 'status')).data.guest, undefined);
@@ -62,7 +65,7 @@ test('guest: everything else is refused and the owner data does not move', async
     const before = JSON.stringify((await owner.call('GET', 'backup')).data), rev = (await owner.call('GET', 'rev')).data.rev;
     const id = 'yahoo:AAPL';
     for (const [m, p, b] of [
-      ['GET', 'drawings?id=' + id], ['GET', 'backup'], ['GET', 'groups'], ['GET', 'indicators'], ['GET', 'rev'], ['GET', 'selftest'], ['GET', 'search?q=a'],
+      ['GET', 'drawings?id=' + id], ['GET', 'backup'], ['GET', 'groups'], ['GET', 'indicators'], ['GET', 'rev'], ['GET', 'selftest'],
       ['POST', 'watchlist', { id: 'yahoo:NEW' }], ['DELETE', 'watchlist?id=' + id], ['PUT', 'watchlist/flag', { id, flag: 'red' }],
       ['PUT', 'watchlist/group', { id, grp: 'x' }], ['PUT', 'watchlist/order', { ids: [id] }], ['POST', 'drawings', { id, put: [line('guestline1')], del: ['ownerline1'] }],
       ['PUT', 'indicators', { a: 1 }], ['PUT', 'groups', { on: true, order: [], closed: [] }], ['POST', 'backup', { app: 'charts' }], ['POST', 'status', {}],
@@ -95,7 +98,7 @@ test('guest: drawings and settings stay in the browser', () => {
   g.handle('watchlist/flag', 'PUT', { id: 'b', flag: 'red' });
   g.handle('watchlist/order', 'PUT', { ids: ['b', 'a'] });
   assert.deepEqual(g.apply(['a', 'b', 'c'].map(x => ({ id: x, flag: '', grp: '' }))).map(i => i.id + i.flag), ['bred', 'a', 'c']);
-  for (const [p, method] of [['watchlist', 'GET'], ['quotes?focus=', 'GET'], ['candles?id=a', 'GET'], ['status', 'GET'], ['logout', 'POST'], ['login', 'POST']]) assert.equal(g.handle(p, method, {}), undefined);
+  for (const [p, method] of [['quotes?focus=', 'GET'], ['candles?id=a', 'GET'], ['status', 'GET'], ['logout', 'POST'], ['login', 'POST']]) assert.equal(g.handle(p, method, {}), undefined);
   g.clear();
   assert.equal(g.handle('indicators', 'GET'), null);
   m.set('guest', '{broken');
@@ -125,7 +128,7 @@ test('guest: sessions are short, cannot be promoted, and end when the password i
   const store = { meta: async () => null, setMeta: async () => {}, deleteMeta: async () => {} };
   const make = guestPassword => createAuth({ password: OWNER, guestPassword, secret: 't', store, now: () => now });
   const cookie = (await make(GUEST).login(GUEST, 'ip')).cookie.split(';')[0];
-  assert.equal(make(GUEST).check(cookie), 'guest');
+  assert.equal(make(GUEST).check(cookie)?.role, 'guest');
   assert.equal(make(GUEST).check(cookie.replace('=g.', '=')), null); // same signature, pretending to be the owner
   assert.equal(make('').check(cookie), null);
   assert.equal(make('another guest pass').check(cookie), null);
@@ -133,7 +136,7 @@ test('guest: sessions are short, cannot be promoted, and end when the password i
   assert.equal(make(GUEST).check(cookie), null);
   now = 1e12;
   const own = (await make(GUEST).login(OWNER, 'ip')).cookie.split(';')[0];
-  assert.equal(make('').check(own), 'owner'); // owner sessions do not depend on the guest password
+  assert.equal(make('').check(own)?.role, 'owner'); // owner sessions do not depend on the guest password
   assert.equal(make(GUEST).check(own.replace('=', '=g.')), null);
 });
 
@@ -151,4 +154,46 @@ test('guest: the shared password neither locks anyone out nor allows more guesse
 test('guest: the sample is valid', () => {
   for (const i of SAMPLE) { assert.equal(i.id, `${i.source}:${i.symbol}`); new Intl.DateTimeFormat('en', { timeZone: i.tz }); iconSources(i); }
   assert.equal(new Set(SAMPLE.map(i => i.id)).size, SAMPLE.length);
+});
+
+const inst = x => ({ id: `yahoo:${x}`, source: 'yahoo', symbol: x, label: x, name: x, type: 'EQUITY', exchange: 'X', currency: 'USD', tz: 'UTC' });
+const memory = () => { const m = new Map(); return () => ({ getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: k => m.delete(k) }); };
+
+test('guest: has a list of their own in the browser', async () => {
+  const storage = memory(), g = createGuestLocal(storage, async id => inst(id.slice(6))), names = () => g.handle('watchlist', 'GET').map(i => i.label);
+  assert.equal(g.handle('watchlist', 'GET'), undefined); // the sample comes from the server
+  assert.equal(g.own(), null);
+  g.apply([inst('A'), inst('B')]);
+  await g.handle('watchlist', 'POST', { id: 'yahoo:C' });
+  assert.deepEqual(names(), ['A', 'B', 'C']);
+  g.handle('watchlist/order', 'PUT', { ids: ['yahoo:C', 'yahoo:B', 'yahoo:A'] });
+  g.handle('watchlist?id=yahoo%3AB', 'DELETE');
+  await g.handle('watchlist', 'POST', { id: 'yahoo:D' });
+  await g.handle('watchlist', 'POST', { id: 'yahoo:D' });
+  assert.deepEqual(names(), ['C', 'A', 'D']);
+  g.handle('drawings', 'POST', { id: 'yahoo:A', put: [line('line-one')] });
+  g.handle('watchlist/flag', 'PUT', { id: 'yahoo:A', flag: 'red' });
+  const file = g.handle('backup', 'GET');
+  assert.equal(validBackup(file), true);
+  assert.deepEqual(g.own(), file);
+  const other = createGuestLocal(memory());
+  for (let i = 0; i < 2; i++) assert.deepEqual(other.handle('backup', 'POST', file), { watchlist: 3, drawings: 1 });
+  assert.deepEqual(other.handle('backup', 'GET'), file);
+  for (const bad of [null, {}, { ...file, app: 'x' }, { ...file, instruments: [] }, { ...file, drawings: [{ id: 'yahoo:A', data: { uid: 'x' } }] }]) assert.throws(() => other.handle('backup', 'POST', bad), /not a Charts backup/);
+  for (let i = 3; i < 100; i++) await g.handle('watchlist', 'POST', { id: `yahoo:N${i}` });
+  await assert.rejects(g.handle('watchlist', 'POST', { id: 'yahoo:MORE' }), /no room/);
+});
+
+test('guest: changes made before adding anything are taken along too', () => {
+  const g = createGuestLocal(memory());
+  g.apply([inst('A')]);
+  assert.equal(g.own(), null);
+  g.handle('watchlist/flag', 'PUT', { id: 'yahoo:A', flag: 'blue' });
+  assert.deepEqual(g.own().watchlist, [{ id: 'yahoo:A', flag: 'blue', grp: '' }]);
+});
+
+test('guest: the list sent for prices is checked', () => {
+  assert.deepEqual(guestList(['INDEX:yahoo:^GSPC']), [{ id: 'yahoo:^GSPC', source: 'yahoo', symbol: '^GSPC', type: 'INDEX' }]);
+  for (const bad of ['yahoo:A', 'x:yahoo:A', 'ETF:evil:A', 'ETF:yahoo:']) assert.throws(() => guestList([bad]), /Invalid/, bad);
+  assert.throws(() => guestList(Array(101).fill('ETF:yahoo:A')), /Too many/);
 });

@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Charts")]
 [assembly: AssemblyProduct("Charts")]
-[assembly: AssemblyVersion("1.6.4.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
 
 static class Launcher
 {

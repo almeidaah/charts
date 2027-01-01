@@ -8,14 +8,17 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS drawings (uid TEXT PRIMARY KEY, id TEXT NOT NULL, data TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS drawings_by_id ON drawings (id)`,
   `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // People with a code. "acc" comes from the code, which is not stored. The owner's tables are the ones above.
+  `CREATE TABLE IF NOT EXISTS accounts (acc TEXT PRIMARY KEY, origin TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS acc_instruments (acc TEXT NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, symbol TEXT NOT NULL, label TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '', exchange TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT '', tz TEXT NOT NULL DEFAULT 'UTC', PRIMARY KEY (acc, id))`,
+  `CREATE TABLE IF NOT EXISTS acc_watchlist (acc TEXT NOT NULL, id TEXT NOT NULL, pos INTEGER NOT NULL, flag TEXT NOT NULL DEFAULT '', grp TEXT NOT NULL DEFAULT '', PRIMARY KEY (acc, id))`,
+  `CREATE TABLE IF NOT EXISTS acc_drawings (acc TEXT NOT NULL, uid TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (acc, uid))`,
+  `CREATE TABLE IF NOT EXISTS acc_meta (acc TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (acc, key))`,
 ];
-const PUT_INST = `INSERT INTO instruments (id, source, symbol, label, name, type, exchange, currency, tz) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(id) DO UPDATE SET label=excluded.label, name=excluded.name, type=excluded.type,
-    exchange=excluded.exchange, currency=excluded.currency, tz=excluded.tz`;
-const ADD_WATCH = `INSERT OR IGNORE INTO watchlist (id, pos) VALUES (?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM watchlist))`;
-const PUT_DRAW = `INSERT INTO drawings (uid, id, data) VALUES (?, ?, ?) ON CONFLICT(uid) DO UPDATE SET data = excluded.data WHERE id = excluded.id`;
-const BUMP = [`INSERT INTO meta (key, value) VALUES ('rev', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`];
-const PUT_META = 'INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)';
+const ACCOUNT_TABLES = ['accounts', 'acc_instruments', 'acc_watchlist', 'acc_drawings', 'acc_meta'];
+const INST = ['id', 'source', 'symbol', 'label', 'name', 'type', 'exchange', 'currency', 'tz'];
 const instArgs = i => [i.id, i.source, i.symbol, i.label, i.name ?? '', i.type ?? '', i.exchange ?? '', i.currency ?? '', i.tz ?? 'UTC'];
 
 const encode = v => (v == null ? { type: 'null' }
@@ -71,36 +74,67 @@ export function openTurso(url, token, fetchFn = fetch) {
   }
   async function all(sql, ...args) { await init(); return rowsOf(await pipeline({ type: 'execute', stmt: toStmt([sql, ...args]) })); }
   async function tx(list) { await init(); return batch(list); }
-  const change = list => tx([...list, BUMP]); // user data: also moves the revision
   const one = async (...a) => (await all(...a))[0];
 
+  // acc = null is the owner. Anyone else uses the acc_ tables, and every statement carries their "acc".
+  function storeFor(acc) {
+    const own = acc == null, t = own ? '' : 'acc_', col = own ? '' : 'acc, ', mark = own ? '' : '?, ', mine = own ? '' : 'acc = ? AND ', who = own ? [] : [acc];
+    const everything = own ? '' : 'WHERE acc = ?';
+    const putInst = i => [`INSERT INTO ${t}instruments (${col}${INST.join(', ')}) VALUES (${mark}${INST.map(() => '?').join(', ')})
+      ON CONFLICT(${col}id) DO UPDATE SET label=excluded.label, name=excluded.name, type=excluded.type,
+        exchange=excluded.exchange, currency=excluded.currency, tz=excluded.tz`, ...who, ...instArgs(i)];
+    const addWatch = id => [`INSERT OR IGNORE INTO ${t}watchlist (${col}id, pos) VALUES (${mark}?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM ${t}watchlist ${everything}))`, ...who, id, ...who];
+    const putDraw = (id, d) => [`INSERT INTO ${t}drawings (${col}uid, id, data) VALUES (${mark}?, ?, ?) ON CONFLICT(${col}uid) DO UPDATE SET data = excluded.data WHERE id = excluded.id`, ...who, d.uid, id, JSON.stringify(d)];
+    const putMeta = (key, value) => [`INSERT OR REPLACE INTO ${t}meta (${col}key, value) VALUES (${mark}?, ?)`, ...who, key, value];
+    const bump = [`INSERT INTO ${t}meta (${col}key, value) VALUES (${mark}'rev', '1') ON CONFLICT(${col}key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`, ...who];
+    const change = list => tx([...list, bump]); // user data: also moves the revision
+    const meta = async key => (await one(`SELECT value FROM ${t}meta WHERE ${mine}key = ?`, ...who, key))?.value ?? null;
+
+    return {
+      instrument: id => one(`SELECT ${INST.join(', ')} FROM ${t}instruments WHERE ${mine}id = ?`, ...who, id),
+      saveInstrument: i => change([putInst(i)]),
+      watchlist: () => all(`SELECT ${INST.map(c => 'i.' + c).join(', ')}, w.flag, w.grp FROM ${t}watchlist w JOIN ${t}instruments i USING (${col}id) ${own ? '' : 'WHERE w.acc = ?'} ORDER BY w.pos`, ...who),
+      addToWatchlist: id => change([addWatch(id)]),
+      removeFromWatchlist: id => change([[`DELETE FROM ${t}watchlist WHERE ${mine}id = ?`, ...who, id]]),
+      flagWatchlist: (id, flag) => change([[`UPDATE ${t}watchlist SET flag = ? WHERE ${mine}id = ?`, flag, ...who, id]]),
+      groupWatchlist: (id, grp) => change([[`UPDATE ${t}watchlist SET grp = ? WHERE ${mine}id = ?`, grp, ...who, id]]),
+      reorderWatchlist: ids => change(ids.map((id, i) => [`UPDATE ${t}watchlist SET pos = ? WHERE ${mine}id = ?`, i, ...who, id])),
+      drawings: async id => (await all(`SELECT data FROM ${t}drawings WHERE ${mine}id = ? ORDER BY rowid`, ...who, id)).map(r => JSON.parse(r.data)),
+      changeDrawings: (id, put, del) => change([
+        ...put.map(d => putDraw(id, d)),
+        ...del.map(uid => [`DELETE FROM ${t}drawings WHERE ${mine}id = ? AND uid = ?`, ...who, id, uid]),
+      ]),
+      meta,
+      setMeta: (key, value) => (key.startsWith('login:') ? tx : change)([putMeta(key, value)]),
+      rev: async () => Number(await meta('rev') ?? 0),
+      deleteMeta: key => tx([[`DELETE FROM ${t}meta WHERE ${mine}key = ?`, ...who, key]]),
+      exportAll: async () => ({
+        instruments: await all(`SELECT ${INST.join(', ')} FROM ${t}instruments ${everything}`, ...who),
+        watchlist: await all(`SELECT id, flag, grp FROM ${t}watchlist ${everything} ORDER BY pos`, ...who),
+        drawings: (await all(`SELECT id, data FROM ${t}drawings ${everything} ORDER BY rowid`, ...who)).map(r => ({ id: r.id, data: JSON.parse(r.data) })),
+      }),
+      importAll: b => change([
+        ...b.instruments.map(putInst),
+        ...b.watchlist.flatMap(w => [addWatch(w.id), [`UPDATE ${t}watchlist SET flag = ?, grp = ? WHERE ${mine}id = ?`, w.flag, w.grp, ...who, w.id]]),
+        ...b.drawings.map(d => putDraw(d.id, d.data)),
+      ]),
+      // How much is stored, to keep each person within the limits.
+      usage: () => one(`SELECT (SELECT COUNT(*) FROM ${t}watchlist ${everything}) AS symbols, (SELECT COUNT(*) FROM ${t}instruments ${everything}) AS instruments,
+        (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM ${t}drawings ${everything}) AS bytes`, ...who, ...who, ...who),
+    };
+  }
+
   return {
-    instrument: id => one('SELECT * FROM instruments WHERE id = ?', id),
-    saveInstrument: i => change([[PUT_INST, ...instArgs(i)]]),
-    watchlist: () => all('SELECT i.*, w.flag, w.grp FROM watchlist w JOIN instruments i USING (id) ORDER BY w.pos'),
-    addToWatchlist: id => change([[ADD_WATCH, id]]),
-    removeFromWatchlist: id => change([['DELETE FROM watchlist WHERE id = ?', id]]),
-    flagWatchlist: (id, flag) => change([['UPDATE watchlist SET flag = ? WHERE id = ?', flag, id]]),
-    groupWatchlist: (id, grp) => change([['UPDATE watchlist SET grp = ? WHERE id = ?', grp, id]]),
-    reorderWatchlist: ids => change(ids.map((id, i) => ['UPDATE watchlist SET pos = ? WHERE id = ?', i, id])),
-    drawings: async id => (await all('SELECT data FROM drawings WHERE id = ? ORDER BY rowid', id)).map(r => JSON.parse(r.data)),
-    changeDrawings: (id, put, del) => change([
-      ...put.map(d => [PUT_DRAW, d.uid, id, JSON.stringify(d)]),
-      ...del.map(uid => ['DELETE FROM drawings WHERE id = ? AND uid = ?', id, uid]),
-    ]),
-    meta: async key => (await one('SELECT value FROM meta WHERE key = ?', key))?.value ?? null,
-    setMeta: (key, value) => (key.startsWith('login:') ? tx : change)([[PUT_META, key, value]]),
-    rev: async () => Number((await one("SELECT value FROM meta WHERE key = 'rev'"))?.value ?? 0),
-    deleteMeta: key => tx([['DELETE FROM meta WHERE key = ?', key]]),
-    exportAll: async () => ({
-      instruments: await all('SELECT * FROM instruments'),
-      watchlist: await all('SELECT id, flag, grp FROM watchlist ORDER BY pos'),
-      drawings: (await all('SELECT id, data FROM drawings ORDER BY rowid')).map(r => ({ id: r.id, data: JSON.parse(r.data) })),
-    }),
-    importAll: b => change([
-      ...b.instruments.map(i => [PUT_INST, ...instArgs(i)]),
-      ...b.watchlist.flatMap(w => [[ADD_WATCH, w.id], ['UPDATE watchlist SET flag = ?, grp = ? WHERE id = ?', w.flag, w.grp, w.id]]),
-      ...b.drawings.map(d => [PUT_DRAW, d.data.uid, d.id, JSON.stringify(d.data)]),
-    ]),
+    ...storeFor(null),
+    account: acc => { if (!acc) throw new Error('Missing account'); return storeFor(acc); },
+    accounts: {
+      exists: async acc => !!(await one('SELECT 1 AS yes FROM accounts WHERE acc = ?', acc)),
+      count: async () => (await one('SELECT COUNT(*) AS n FROM accounts')).n,
+      // One statement, so parallel requests cannot go over the limits. Returns false when a limit was reached.
+      create: async ({ acc, origin, now, perDay, max }) => (await all(`INSERT INTO accounts (acc, origin, created) SELECT ?, ?, ?
+        WHERE (SELECT COUNT(*) FROM accounts) < ? AND (SELECT COUNT(*) FROM accounts WHERE origin = ? AND created > ?) < ? RETURNING acc`,
+      acc, origin, now, max, origin, now - 86400_000, perDay)).length > 0,
+      remove: acc => tx(ACCOUNT_TABLES.map(name => [`DELETE FROM ${name} WHERE acc = ?`, acc])),
+    },
   };
 }

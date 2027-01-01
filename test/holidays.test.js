@@ -28,11 +28,11 @@ test('holidays: NYSE calendar, including observed days', () => {
 
 test('holidays: B3 calendar', () => {
   const closed = {
-    '2026-01-01': 'Confraternização Universal', '2026-02-16': 'Carnaval', '2026-02-17': 'Carnaval',
-    '2026-04-03': 'Sexta-feira Santa', '2026-04-21': 'Tiradentes', '2026-05-01': 'Dia do Trabalho',
-    '2026-06-04': 'Corpus Christi', '2026-09-07': 'Independência do Brasil', '2026-10-12': 'Nossa Senhora Aparecida',
-    '2026-11-02': 'Finados', '2026-11-20': 'Dia da Consciência Negra', '2026-12-24': 'Véspera de Natal',
-    '2026-12-25': 'Natal', '2026-12-31': 'Último dia do ano',
+    '2026-01-01': "New Year's Day", '2026-02-16': 'Carnival', '2026-02-17': 'Carnival',
+    '2026-04-03': 'Good Friday', '2026-04-21': 'Tiradentes Day', '2026-05-01': 'Labor Day',
+    '2026-06-04': 'Corpus Christi', '2026-09-07': 'Brazilian Independence Day', '2026-10-12': 'Our Lady of Aparecida',
+    '2026-11-02': "All Souls' Day", '2026-11-20': 'Black Awareness Day', '2026-12-24': 'Christmas Eve',
+    '2026-12-25': 'Christmas Day', '2026-12-31': 'Last day of the year',
   };
   for (const [day, name] of Object.entries(closed)) assert.equal(at(br, day), name, day);
   for (const day of ['2026-11-26', '2026-02-18', '2026-07-03', '2023-11-20']) assert.equal(at(br, day), null, day);

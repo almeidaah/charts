@@ -1,5 +1,5 @@
 // Runs the web version on this computer with a throwaway database, to try it before publishing.
-//   APP_PASSWORD="a long password" node scripts/web-dev.js
+//   APP_PASSWORD="a long password" OPEN_ACCESS=on node scripts/web-dev.js
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, normalize, sep } from 'node:path';
@@ -10,7 +10,7 @@ const PUBLIC = join(import.meta.dirname, '..', 'public');
 const PORT = Number(process.env.PORT ?? 5190);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const { headers: [{ headers }] } = JSON.parse(await readFile(join(import.meta.dirname, '..', 'vercel.json'), 'utf8'));
-const api = createHandler({ APP_PASSWORD: process.env.APP_PASSWORD, GUEST_PASSWORD: process.env.GUEST_PASSWORD, TURSO_DATABASE_URL: 'libsql://local', TURSO_AUTH_TOKEN: 'local' }, { fetchFn: fakeTurso().fetch });
+const api = createHandler({ APP_PASSWORD: process.env.APP_PASSWORD, GUEST_PASSWORD: process.env.GUEST_PASSWORD, OPEN_ACCESS: process.env.OPEN_ACCESS, TURSO_DATABASE_URL: 'libsql://local', TURSO_AUTH_TOKEN: 'local' }, { fetchFn: fakeTurso().fetch });
 
 http.createServer(async (req, res) => {
   for (const h of headers) res.setHeader(h.key, h.value);

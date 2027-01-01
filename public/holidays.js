@@ -53,21 +53,21 @@ function brHolidays(y) {
   const out = new Map();
   const add = (dt, name) => out.set(keyOf(dt), name);
   const e = easter(y);
-  add(utc(y, 1, 1), 'Confraternização Universal');
-  add(shift(e, -48), 'Carnaval');
-  add(shift(e, -47), 'Carnaval');
-  add(shift(e, -2), 'Sexta-feira Santa');
-  add(utc(y, 4, 21), 'Tiradentes');
-  add(utc(y, 5, 1), 'Dia do Trabalho');
+  add(utc(y, 1, 1), "New Year's Day");
+  add(shift(e, -48), 'Carnival');
+  add(shift(e, -47), 'Carnival');
+  add(shift(e, -2), 'Good Friday');
+  add(utc(y, 4, 21), 'Tiradentes Day');
+  add(utc(y, 5, 1), 'Labor Day');
   add(shift(e, 60), 'Corpus Christi');
-  add(utc(y, 9, 7), 'Independência do Brasil');
-  add(utc(y, 10, 12), 'Nossa Senhora Aparecida');
-  add(utc(y, 11, 2), 'Finados');
-  add(utc(y, 11, 15), 'Proclamação da República');
-  if (y >= 2024) add(utc(y, 11, 20), 'Dia da Consciência Negra');
-  add(utc(y, 12, 24), 'Véspera de Natal');
-  add(utc(y, 12, 25), 'Natal');
-  add(utc(y, 12, 31), 'Último dia do ano');
+  add(utc(y, 9, 7), 'Brazilian Independence Day');
+  add(utc(y, 10, 12), 'Our Lady of Aparecida');
+  add(utc(y, 11, 2), "All Souls' Day");
+  add(utc(y, 11, 15), 'Republic Proclamation Day');
+  if (y >= 2024) add(utc(y, 11, 20), 'Black Awareness Day');
+  add(utc(y, 12, 24), 'Christmas Eve');
+  add(utc(y, 12, 25), 'Christmas Day');
+  add(utc(y, 12, 31), 'Last day of the year');
   return out;
 }
 

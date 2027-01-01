@@ -20,7 +20,7 @@ async function api(path, opts = {}) {
   pending++; writes++;
   try { return await request(path, opts); } finally { pending--; }
 }
-const guest = createGuestLocal();
+const guest = createGuestLocal(undefined, id => request(`instrument?${new URLSearchParams({ id })}`));
 async function request(path, { method = 'GET', json } = {}) {
   if (role === 'guest') {
     const local = guest.handle(path, method, json);
@@ -61,7 +61,7 @@ try { Object.assign(state, JSON.parse(localStorage.getItem('view') ?? '{}')); } 
 if (!TFS.includes(state.tf)) state.tf = '1d';
 const save = () => { try { localStorage.setItem('view', JSON.stringify(state)); } catch { /* no storage */ } };
 
-let list = [], quotes = {}, coverage = [], current = null, loadSeq = 0, cloud = false, editing = false, link = null, rev = null, role = 'owner', guestAccess = 'off';
+let list = [], quotes = {}, coverage = [], current = null, loadSeq = 0, cloud = false, editing = false, link = null, rev = null, role = 'owner', guestAccess = 'off', openAccess = false;
 
 // ---------- phone ----------
 const phone = matchMedia('(max-width: 860px)');
@@ -524,14 +524,16 @@ async function refreshQuotes() {
   if (document.hidden || !list.length) return;
   followLive();
   try {
-    const fresh = await api(`quotes?${new URLSearchParams({ focus: current?.id ?? '' })}`);
+    const ask = new URLSearchParams({ focus: current?.id ?? '' });
+    if (role === 'guest') for (const i of list) ask.append('s', `${i.type}:${i.id}`); // the server does not know a guest's list
+    const fresh = await api(`quotes?${ask}`);
     for (const [id, q] of Object.entries(fresh)) if (live.fresh(id) && quotes[id]?.last != null) fresh[id] = applyTick(q, quotes[id].last); // the stream is newer
     quotes = fresh; chartPrice(); ticks.update(quotes); if (!editing) renderList(); renderDetails(); renderHeader();
   } catch { /* next cycle */ }
 }
 
 function setRole(s) {
-  role = s.role ?? 'owner'; guestAccess = s.guest ?? 'off';
+  role = s.role ?? 'owner'; guestAccess = s.guest ?? 'off'; openAccess = !!s.open;
   $('guestBadge').hidden = role !== 'guest';
   document.body.classList.toggle('guest', role === 'guest');
 }
@@ -606,7 +608,6 @@ let found = [], shown = [], sel = 0, group = 'All', searchSeq = 0, searchTimer;
 
 function openSearch(initial = '') {
   if ($('search').open) return;
-  if (role === 'guest') { toast('The guest list is fixed.'); return; }
   $('search').showModal();
   $('q').value = initial; found = []; renderResults(initial ? 'Searching…' : 'Type to search stocks, B3, ETFs, forex and crypto.');
   $('q').focus();
@@ -711,24 +712,31 @@ $('backupFile').onchange = async e => {
 $('moreBtn').onclick = () => {
   const d = $('moreDialog'), item = (text, sub, run) => { const b = el('button', 'item'); b.append(el('b', '', text), el('span', '', sub)); b.onclick = run; return b; };
   const parts = [el('h2', '', 'More'),
-    ...(role === 'guest' ? [el('p', 'sub', 'You are a guest. The list is fixed, and your drawings and settings stay in this browser only.'),
-      item('Clear my changes', 'Deletes your drawings and settings from this browser', () => { guest.clear(); location.reload(); })]
-      : [item('Export backup', 'Watchlist, groups, drawings and indicators in one file', exportBackup),
-        item('Import backup', 'Adds the contents of a backup file to what is here', () => $('backupFile').click())])];
+    ...(role === 'guest' ? [el('p', 'sub', 'You are using Charts without a code. Your watchlist, drawings and settings stay in this browser only, and are lost if its data is cleared.'),
+      ...(openAccess ? [item('Create my code', 'Keeps what you have here on this site, and opens it on any device', createCode)] : [])] : []),
+    ...(role === 'account' && myCode() ? [item('Show my code', 'To open your list on another device', () => showCode(myCode()))] : []),
+    item('Export backup', 'Watchlist, groups, drawings and indicators in one file', exportBackup),
+    item('Import backup', 'Adds the contents of a backup file to what is here', () => $('backupFile').click())];
   if (cloud) {
     const out = el('p', 'sub');
-    if (guestAccess !== 'off') parts.push(el('p', 'sub', guestAccess === 'on' ? 'Guest access is on (read-only).' : `Guest access is off: ${guestAccess}`));
-    if (role !== 'guest') parts.push(item('Connection test', 'Checks the database and the price providers', async () => {
+    if (guestAccess !== 'off') parts.push(el('p', 'sub', guestAccess === 'on' ? 'The guest password is on.' : `The guest password is off: ${guestAccess}`));
+    if (role === 'owner' && openAccess) parts.push(el('p', 'sub', 'Anyone can use this site with a code of their own, or without one. They never see your list.'));
+    if (role === 'owner') parts.push(item('Connection test', 'Checks the database and the price providers', async () => {
       out.textContent = 'Testing…';
       try {
         const r = await api('selftest');
         out.textContent = Object.entries(r).map(([k, v]) => `${k}: ${v.ok ? `ok, ${v.ms} ms` : v.error}`).join('\n');
       } catch (e) { out.textContent = e.message; }
     }), out);
-    parts.push(item('Sign out', 'On this device', async () => {
-      try { await api('logout', { method: 'POST', json: {} }); } catch { /* already out */ }
-      try { await caches.delete('history'); } catch { /* none */ }
-      location.reload();
+    if (role === 'guest') {
+      parts.push(item('Sign in', openAccess ? 'With your code or password. What is in this browser stays here' : 'With a password. What is in this browser stays here', signOut),
+        item('Clear my data', 'Deletes your watchlist, drawings and settings from this browser', () => {
+          if (confirm('Delete your watchlist, drawings and settings from this browser? This cannot be undone.')) { guest.clear(); location.reload(); }
+        }));
+    } else parts.push(item('Sign out', role === 'account' ? 'On this device. You need your code to come back' : 'On this device', signOut));
+    if (role === 'account') parts.push(item('Delete my data', 'Erases your code and everything saved with it', async () => {
+      if (!confirm('Delete your code, watchlist, drawings and settings from this site? This cannot be undone.')) return;
+      try { await api('code', { method: 'DELETE' }); keepCode(null); location.reload(); } catch (e) { toast(e.message); }
     }));
   }
   if (!cloud) parts.push(webSync(d));
@@ -737,6 +745,42 @@ $('moreBtn').onclick = () => {
   d.showModal();
 };
 $('moreDialog').onclick = e => { if (e.target === $('moreDialog')) $('moreDialog').close(); };
+
+async function signOut() {
+  try { await api('logout', { method: 'POST', json: {} }); } catch { /* already out */ }
+  try { await caches.delete('history'); } catch { /* none */ }
+  keepCode(null);
+  location.reload();
+}
+
+// Codes: people without the owner password can keep a list of their own on the site.
+// This browser remembers the code only to show it again; the session does not depend on it.
+const myCode = () => { try { return localStorage.getItem('code'); } catch { return null; } };
+const keepCode = code => { try { if (code) localStorage.setItem('code', code); else localStorage.removeItem('code'); } catch { /* no storage */ } };
+async function createCode() {
+  try {
+    const mine = guest.own();
+    const { code } = await api('code', { method: 'POST', json: mine ? { backup: mine } : {} });
+    if (mine) guest.clear(); // it is on the site now
+    keepCode(code);
+    $('moreDialog').close(); $('loginDialog').close();
+    showCode(code, true);
+    await start();
+  } catch (e) { if ($('loginDialog').open) loginError(e.message); else toast(e.message); }
+}
+function showCode(code, isNew) {
+  $('codeText').textContent = code;
+  $('codeNote').textContent = `${isNew ? 'Save it now. ' : ''}Type this code to open your list on any device. Keep it private: whoever has it can see and change your list. If you lose it, it cannot be recovered.`;
+  $('codeClose').textContent = isNew ? 'I saved it' : 'Close';
+  $('codeCopy').textContent = 'Copy';
+  $('moreDialog').close();
+  $('codeDialog').showModal();
+}
+$('codeCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('codeText').textContent); $('codeCopy').textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren($('codeText')); toast('Could not copy. Select the code and copy it.'); }
+};
+$('codeClose').onclick = () => $('codeDialog').close();
 
 // Desktop only: use the same watchlist, groups, drawings and indicators as the web version.
 function webSync(dialog) {
@@ -751,8 +795,8 @@ function webSync(dialog) {
   } else box.append(el('p', 'sub', 'Share your watchlist, groups, drawings and indicators with your web version. Changes show up on every device in a few seconds.'));
   const url = el('input'), pass = el('input'), err = el('p', 'err'), go = el('button', 'primary', link ? 'Sign in again' : 'Connect');
   url.placeholder = 'your-site.vercel.app'; url.value = link?.url ?? ''; url.autocomplete = 'off'; url.spellcheck = false; url.required = true;
-  url.setAttribute('aria-label', 'Site address'); pass.setAttribute('aria-label', 'Password of your site');
-  pass.type = 'password'; pass.placeholder = 'Password of your site'; pass.autocomplete = 'off'; pass.required = true;
+  url.setAttribute('aria-label', 'Site address'); pass.setAttribute('aria-label', 'Password or code of your site');
+  pass.type = 'password'; pass.placeholder = 'Password or code of your site'; pass.autocomplete = 'off'; pass.required = true;
   err.setAttribute('role', 'alert');
   box.append(url, pass, err, go);
   box.onsubmit = async e => {
@@ -773,17 +817,34 @@ function showLogin() {
   if ($('loginDialog').open) return;
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
   $('loginDialog').showModal();
+  fetch('/api/ping').then(r => r.json()).then(({ open }) => {
+    $('openBox').hidden = !open;
+    $('loginLabel').textContent = open ? 'Code or password' : 'Password';
+  }, () => {});
 }
+const loginError = text => { $('loginError').textContent = text ?? ''; $('loginError').hidden = !text; };
+$('newCode').onclick = async () => { $('newCode').disabled = true; loginError(); await createCode(); $('newCode').disabled = false; };
+$('noCode').onclick = async () => {
+  loginError();
+  try {
+    await api('open', { method: 'POST', json: {} });
+    navigator.storage?.persist?.().catch(() => {}); // asks the browser not to clear the list by itself
+    $('loginDialog').close();
+    start();
+  } catch (e) { loginError(e.message); }
+};
 $('loginDialog').oncancel = e => e.preventDefault();
 $('loginForm').onsubmit = async e => {
   e.preventDefault();
-  $('loginError').hidden = true;
+  loginError();
+  const given = $('password').value;
   try {
-    await api('login', { method: 'POST', json: { password: $('password').value } });
+    await api('login', { method: 'POST', json: { password: given } });
     $('password').value = '';
     $('loginDialog').close();
-    start();
-  } catch (err) { $('loginError').textContent = err.message; $('loginError').hidden = false; }
+    await start();
+    keepCode(role === 'account' ? given.trim().toUpperCase() : null);
+  } catch (err) { loginError(err.message); }
 };
 
 $('detailsBtn').onclick = () => { state.details = !state.details; save(); renderSide(); };
@@ -837,10 +898,10 @@ async function init() {
   const tick = () => { $('clock').textContent = new Date().toLocaleTimeString('en-GB'); };
   tick(); setInterval(tick, 1000);
   await start();
-  // Guests ask less often; their crypto prices are still live.
-  const every = (ms, guestMs, run) => { let last = 0; setInterval(() => { if (role === 'guest' && Object.keys(quotes).length && Date.now() - last < guestMs) return; last = Date.now(); run(); }, ms); };
+  // Everyone but the owner asks less often; crypto prices are still live.
+  const every = (ms, slowMs, run) => { let last = 0; setInterval(() => { if (role !== 'owner' && Object.keys(quotes).length && Date.now() - last < slowMs) return; last = Date.now(); run(); }, ms); };
   every(5_000, 14_000, refreshQuotes);
-  setInterval(checkChanges, 4_000);
+  every(4_000, 11_000, checkChanges);
   every(10_000, 29_000, poll);
   document.addEventListener('visibilitychange', () => { live.check(); if (!document.hidden) { checkChanges(); refreshQuotes(); poll(); } });
 }

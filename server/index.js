@@ -66,7 +66,7 @@ const routes = createRoutes({
     'GET /api/status': () => ({ version: pkg.version, sync: syncJob, coverage: db.coverage(), link: store.linkStatus() }),
     'POST /api/link': async ({ body }) => {
       const { url, password } = await body();
-      if (typeof url !== 'string' || typeof password !== 'string') throw new HttpError(400, 'Enter the address and the password');
+      if (typeof url !== 'string' || typeof password !== 'string') throw new HttpError(400, 'Enter the address and the password or code');
       const r = await store.connect(url, password);
       syncAll();
       return r;

@@ -65,7 +65,7 @@
     </section>
 
     <aside id="side">
-      <div class="sidehead"><h2>Watchlist</h2><span id="guestBadge" hidden title="Guest area: your drawings and settings stay in this browser only.">Guest</span><span id="syncInfo"></span>
+      <div class="sidehead"><h2>Watchlist</h2><span id="guestBadge" hidden title="Your watchlist, drawings and settings stay in this browser only.">Guest</span><span id="syncInfo"></span>
         <button id="groupBtn" aria-pressed="true" title="Group the watchlist by asset type">Groups</button>
         <button id="syncBtn" title="Update daily history for all symbols">Update</button>
         <button id="editBtn" aria-pressed="false">Edit</button>
@@ -98,10 +98,21 @@
     <form id="loginForm">
       <h2>Charts</h2>
       <input type="text" name="username" value="charts" autocomplete="username" hidden>
-      <label class="stack">Password <input id="password" type="password" autocomplete="current-password" required></label>
+      <label class="stack"><span id="loginLabel">Password</span> <input id="password" type="password" autocomplete="current-password" required></label>
       <p id="loginError" role="alert" hidden></p>
       <button class="primary">Sign in</button>
     </form>
+    <div id="openBox" hidden>
+      <h3>New here?</h3>
+      <button id="newCode" class="item"><b>Create my code</b><span>Keeps your list on this site, and opens it on any device</span></button>
+      <button id="noCode" class="item"><b>Continue without a code</b><span>Your list stays in this browser only</span></button>
+    </div>
+  </dialog>
+  <dialog id="codeDialog" class="box" aria-labelledby="codeTitle">
+    <h2 id="codeTitle">Your code</h2>
+    <output id="codeText"></output>
+    <p id="codeNote" class="sub"></p>
+    <div class="codefoot"><button id="codeCopy">Copy</button><button id="codeClose" class="primary">I saved it</button></div>
   </dialog>
   <input id="backupFile" type="file" accept="application/json,.json" hidden>
   <div id="flagMenu" class="menu" role="menu" aria-label="Flag" hidden></div>
